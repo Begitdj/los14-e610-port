@@ -1,0 +1,15 @@
+diff --git a/core/dex_preopt_odex_install.mk b/core/dex_preopt_odex_install.mk
+index b05d4da..84b1344 100644
+--- a/core/dex_preopt_odex_install.mk
++++ b/core/dex_preopt_odex_install.mk
+@@ -34,8 +34,9 @@ ifeq (,$(strip $(built_dex)$(my_prebuilt_src_file))) # contains no java code
+ LOCAL_DEX_PREOPT :=
+ endif
+ # if WITH_DEXPREOPT_BOOT_IMG_ONLY=true and module is not in boot class path skip
++# (allow optional DEXPREOPT_CORE_MODULES whitelist for low-end devices)
+ ifeq (true,$(WITH_DEXPREOPT_BOOT_IMG_ONLY))
+-ifeq ($(filter $(DEXPREOPT_BOOT_JARS_MODULES),$(LOCAL_MODULE)),)
++ifeq ($(filter $(DEXPREOPT_BOOT_JARS_MODULES) $(DEXPREOPT_CORE_MODULES),$(LOCAL_MODULE)),)
+ LOCAL_DEX_PREOPT :=
+ endif
+ endif

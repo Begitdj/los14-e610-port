@@ -1,0 +1,46 @@
+diff --git a/device/src/controller.c b/device/src/controller.c
+index 60820c2..cab4e6e 100644
+--- a/device/src/controller.c
++++ b/device/src/controller.c
+@@ -294,7 +294,9 @@ static future_t *start_up(void) {
+         &number_of_local_supported_codecs, local_supported_codecs);
+   }
+ 
+-  assert(HCI_READ_ENCR_KEY_SIZE_SUPPORTED(supported_commands));
++  if (!HCI_READ_ENCR_KEY_SIZE_SUPPORTED(supported_commands)) {
++    LOG_WARN(LOG_TAG, "%s controller does not support HCI_READ_ENCR_KEY_SIZE (legacy BT 3.0)", __func__);
++  }
+ 
+   readable = true;
+   return future_new_immediate(FUTURE_SUCCESS);
+diff --git a/stack/btu/btu_hcif.c b/stack/btu/btu_hcif.c
+index 6a219b4..8d29bb3 100644
+--- a/stack/btu/btu_hcif.c
++++ b/stack/btu/btu_hcif.c
+@@ -621,6 +621,12 @@ static void read_encryption_key_size_complete_after_key_refresh(
+     return;
+   }
+ 
++  if (status == HCI_ERR_ILLEGAL_COMMAND) {
++    HCI_TRACE_WARNING("%s: controller does not support Read Encryption Key Size; allowing legacy BT 3.0", __func__);
++    btm_sec_encrypt_change(handle, HCI_SUCCESS, 1 /* enc_enable */);
++    return;
++  }
++
+   if (status != HCI_SUCCESS) {
+     HCI_TRACE_WARNING("%s: disconnecting, status: 0x%02x", __func__, status);
+     btsnd_hcic_disconnect(handle, HCI_ERR_PEER_USER);
+@@ -652,6 +658,13 @@ static void read_encryption_key_size_complete_after_encryption_change(
+     return;
+   }
+ 
++  if (status == HCI_ERR_ILLEGAL_COMMAND) {
++    HCI_TRACE_WARNING("%s: controller does not support Read Encryption Key Size; allowing legacy BT 3.0", __func__);
++    btm_acl_encrypt_change(handle, HCI_SUCCESS, 1 /* enable */);
++    btm_sec_encrypt_change(handle, HCI_SUCCESS, 1 /* enable */);
++    return;
++  }
++
+   if (status != HCI_SUCCESS) {
+     HCI_TRACE_WARNING("%s: disconnecting, status: 0x%02x", __func__, status);
+     btsnd_hcic_disconnect(handle, HCI_ERR_PEER_USER);

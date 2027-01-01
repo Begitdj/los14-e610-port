@@ -1,0 +1,7 @@
+# TWRP fstab for LG Optimus L5 (e610 / m4) with F2FS + EXT4 support
+/boot           emmc    /dev/block/mmcblk0p9
+/recovery       emmc    /dev/block/mmcblk0p17
+/system         ext4    /dev/block/mmcblk0p14
+/data           ext4    /dev/block/mmcblk0p20   flags=length=-16384;wipeingui;fsflags="noatime,nodiratime"
+/cache          ext4    /dev/block/mmcblk0p16   flags=wipeingui
+/external_sd    vfat    /dev/block/mmcblk1p1    /dev/block/mmcblk1   flags=display="Micro SDcard";storage;wipeingui;removable

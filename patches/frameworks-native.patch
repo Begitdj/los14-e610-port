@@ -1,0 +1,46 @@
+diff --git a/opengl/libs/EGL/eglApi.cpp b/opengl/libs/EGL/eglApi.cpp
+index 0cd8b02..e0e4a4d 100644
+--- a/opengl/libs/EGL/eglApi.cpp
++++ b/opengl/libs/EGL/eglApi.cpp
+@@ -575,6 +575,26 @@ EGLSurface eglCreateWindowSurface(  EGLDisplay dpy, EGLConfig config,
+ 
+         EGLSurface surface = cnx->egl.eglCreateWindowSurface(
+                 iDpy, config, window, attrib_list);
++        if (surface == EGL_NO_SURFACE && attrib_list != NULL &&
++                cnx->egl.eglGetError() == EGL_BAD_ATTRIBUTE) {
++            // Legacy Adreno 200 blobs reject EGL_GL_COLORSPACE_KHR; strip and retry.
++            EGLint stripped[32];
++            size_t out = 0;
++            bool had_colorspace = false;
++            for (const EGLint* a = attrib_list; *a != EGL_NONE && out + 2 < 32; a += 2) {
++                if (*a == EGL_GL_COLORSPACE_KHR) {
++                    had_colorspace = true;
++                    continue;
++                }
++                stripped[out++] = a[0];
++                stripped[out++] = a[1];
++            }
++            if (had_colorspace) {
++                stripped[out] = EGL_NONE;
++                surface = cnx->egl.eglCreateWindowSurface(
++                        iDpy, config, window, out > 0 ? stripped : NULL);
++            }
++        }
+         if (surface != EGL_NO_SURFACE) {
+             egl_surface_t* s = new egl_surface_t(dp.get(), config, window,
+                     surface, cnx);
+diff --git a/services/surfaceflinger/Layer.cpp b/services/surfaceflinger/Layer.cpp
+index 9114fdc..71799e2 100644
+--- a/services/surfaceflinger/Layer.cpp
++++ b/services/surfaceflinger/Layer.cpp
+@@ -174,9 +174,7 @@ void Layer::onFirstRef() {
+     mSurfaceFlingerConsumer->setContentsChangedListener(this);
+     mSurfaceFlingerConsumer->setName(mName);
+ 
+-#ifdef TARGET_DISABLE_TRIPLE_BUFFERING
+-#warning "disabling triple buffering"
+-#else
++#ifndef TARGET_DISABLE_TRIPLE_BUFFERING
+     mProducer->setMaxDequeuedBufferCount(2);
+ #endif
+ 

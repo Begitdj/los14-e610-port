@@ -1,0 +1,176 @@
+diff --git a/common.mk b/common.mk
+index f8087ad..2f62300 100644
+--- a/common.mk
++++ b/common.mk
+@@ -60,3 +60,7 @@ endif
+ ifneq ($(filter msm8660 msm7x30 msm7x27a,$(TARGET_BOARD_PLATFORM)),)
+     common_flags += -DNO_IOMMU
+ endif
++
++ifeq ($(TARGET_BOARD_PLATFORM),msm7x27a)
++    common_flags += -DUSE_MDP3
++endif
+diff --git a/libcopybit/copybit.cpp b/libcopybit/copybit.cpp
+index 378f462..463d8eb 100644
+--- a/libcopybit/copybit.cpp
++++ b/libcopybit/copybit.cpp
+@@ -71,22 +71,22 @@ static int open_copybit(const struct hw_module_t* module, const char* name,
+                         struct hw_device_t** device);
+ 
+ static struct hw_module_methods_t copybit_module_methods = {
+-open:  open_copybit
++    .open = open_copybit,
+ };
+ 
+ /*
+  * The COPYBIT Module
+  */
+ struct copybit_module_t HAL_MODULE_INFO_SYM = {
+-common: {
+-tag: HARDWARE_MODULE_TAG,
+-     version_major: 1,
+-     version_minor: 0,
+-     id: COPYBIT_HARDWARE_MODULE_ID,
+-     name: "QCT MSM7K COPYBIT Module",
+-     author: "Google, Inc.",
+-     methods: &copybit_module_methods
+-        }
++    .common = {
++        .tag = HARDWARE_MODULE_TAG,
++        .version_major = 1,
++        .version_minor = 0,
++        .id = COPYBIT_HARDWARE_MODULE_ID,
++        .name = "QCT MSM7K COPYBIT Module",
++        .author = "Google, Inc.",
++        .methods = &copybit_module_methods,
++    },
+ };
+ 
+ /******************************************************************************/
+diff --git a/libhwcomposer/hwc.cpp b/libhwcomposer/hwc.cpp
+index 63cf1f1..77e6ff1 100644
+--- a/libhwcomposer/hwc.cpp
++++ b/libhwcomposer/hwc.cpp
+@@ -165,7 +165,11 @@ static int hwc_prepare_primary(hwc_composer_device_1 *dev,
+             const int fbZ = 0;
+             ctx->mFBUpdate[dpy]->prepare(ctx, list, fbZ);
+         }
+-#ifdef USE_COPYBIT_COMPOSITION_FALLBACK
++#if defined(USE_MDP3)
++        // Use MDP3 Copybit hardware 2D blitter to offload Adreno 200 GPU
++        if((ret < 1) && ctx->mCopyBit[dpy])
++            ctx->mCopyBit[dpy]->prepare(ctx, list, dpy);
++#elif defined(USE_COPYBIT_COMPOSITION_FALLBACK)
+         // Use Copybit, when Full/Partial MDP comp fails
+         // (only for 8960 which has  dedicated 2D core)
+         if((ret < 1) && (ctx->mSocId == NON_PRO_8960_SOC_ID) && ctx->mCopyBit[dpy])
+diff --git a/libhwcomposer/hwc_copybit.cpp b/libhwcomposer/hwc_copybit.cpp
+index 59c9463..fa0014d 100644
+--- a/libhwcomposer/hwc_copybit.cpp
++++ b/libhwcomposer/hwc_copybit.cpp
+@@ -236,6 +236,8 @@ int CopyBit::clear (private_handle_t* hnd, hwc_rect_t& rect)
+     buf.handle = (native_handle_t *)hnd;
+ 
+     copybit_device_t *copybit = mEngine;
++    if (!copybit->clear)
++        return 0;
+     ret = copybit->clear(copybit, &buf, &clear_rect);
+     return ret;
+ }
+@@ -310,8 +312,14 @@ bool CopyBit::draw(hwc_context_t *ctx, hwc_display_contents_1_t *list,
+ 
+     if (copybitLayerCount) {
+         copybit_device_t *copybit = getCopyBitDevice();
+-        // Async mode
+-        copybit->flush_get_fence(copybit, fd);
++        if (copybit->flush_get_fence) {
++            // Async mode (C2D)
++            copybit->flush_get_fence(copybit, fd);
++        } else {
++            // Synchronous MDP3 copybit
++            copybit->finish(copybit);
++            *fd = -1;
++        }
+     }
+     return true;
+ }
+diff --git a/libhwcomposer/hwc_uevents.cpp b/libhwcomposer/hwc_uevents.cpp
+index 29ed438..b0a5bd8 100644
+--- a/libhwcomposer/hwc_uevents.cpp
++++ b/libhwcomposer/hwc_uevents.cpp
+@@ -91,7 +91,7 @@ static bool getPanelResetStatus(hwc_context_t* ctx, const char* strUdata, int le
+     const char* iter_str = strUdata;
+     if (strcasestr("change@/devices/virtual/graphics/fb0", strUdata)) {
+         while(((iter_str - strUdata) <= len) && (*iter_str)) {
+-            char* pstr = strstr(iter_str, "PANEL_ALIVE=0");
++            const char* pstr = strstr(iter_str, "PANEL_ALIVE=0");
+             if (pstr != NULL) {
+                 ALOGE("%s: got change event in fb0 with PANEL_ALIVE=0",
+                                                            __FUNCTION__);
+@@ -109,7 +109,7 @@ static int getConnectedState(const char* strUdata, int len)
+ {
+     const char* iter_str = strUdata;
+     while(((iter_str - strUdata) <= len) && (*iter_str)) {
+-        char* pstr = strstr(iter_str, "SWITCH_STATE=");
++        const char* pstr = strstr(iter_str, "SWITCH_STATE=");
+         if (pstr != NULL) {
+             return (atoi(pstr + strlen("SWITCH_STATE=")));
+         }
+@@ -350,7 +350,7 @@ static void *uevent_loop(void *param)
+     hwc_context_t * ctx = reinterpret_cast<hwc_context_t *>(param);
+     char thread_name[64] = HWC_UEVENT_THREAD_NAME;
+     prctl(PR_SET_NAME, (unsigned long) &thread_name, 0, 0, 0);
+-    androidSetThreadPriority(0, HAL_PRIORITY_URGENT_DISPLAY);
++    setpriority(PRIO_PROCESS, 0, HAL_PRIORITY_URGENT_DISPLAY);
+     if(!uevent_init()) {
+         ALOGE("%s: failed to init uevent ",__FUNCTION__);
+         return NULL;
+diff --git a/libhwcomposer/hwc_utils.cpp b/libhwcomposer/hwc_utils.cpp
+index c529b1e..a4e6206 100644
+--- a/libhwcomposer/hwc_utils.cpp
++++ b/libhwcomposer/hwc_utils.cpp
+@@ -63,8 +63,6 @@ static int openFramebufferDevice(hwc_context_t *ctx)
+     hw_module_t const *module;
+     if (hw_get_module(GRALLOC_HARDWARE_MODULE_ID, &module) == 0) {
+         framebuffer_open(module, &(ctx->mFbDev));
+-        private_module_t* m = reinterpret_cast<private_module_t*>(
+-                ctx->mFbDev->common.module);
+     }
+ #endif
+ 
+diff --git a/libhwcomposer/hwc_vsync.cpp b/libhwcomposer/hwc_vsync.cpp
+index 775f86b..1f50e71 100644
+--- a/libhwcomposer/hwc_vsync.cpp
++++ b/libhwcomposer/hwc_vsync.cpp
+@@ -19,7 +19,6 @@
+  */
+ 
+ #include <cutils/properties.h>
+-#include <cutils/iosched_policy.h>
+ #include <utils/Log.h>
+ #include <fcntl.h>
+ #include <sys/ioctl.h>
+@@ -58,9 +57,8 @@ static void *vsync_loop(void *param)
+ 
+     char thread_name[64] = HWC_VSYNC_THREAD_NAME;
+     prctl(PR_SET_NAME, (unsigned long) &thread_name, 0, 0, 0);
+-    androidSetThreadPriority(0, HAL_PRIORITY_URGENT_DISPLAY +
++    setpriority(PRIO_PROCESS, 0, HAL_PRIORITY_URGENT_DISPLAY +
+                 android::PRIORITY_MORE_FAVORABLE);
+-    android_set_rt_ioprio(0, 1);
+ 
+     const int MAX_DATA = 64;
+     static char vdata[MAX_DATA];
+diff --git a/liblight/Android.mk b/liblight/Android.mk
+index 40115d5..fef48d4 100644
+--- a/liblight/Android.mk
++++ b/liblight/Android.mk
+@@ -18,7 +18,7 @@ LOCAL_PATH:= $(call my-dir)
+ include $(CLEAR_VARS)
+ 
+ LOCAL_SRC_FILES := lights.c
+-LOCAL_MODULE_PATH := $(TARGET_OUT_SHARED_LIBRARIES)/hw
++LOCAL_MODULE_PATH := $(TARGET_OUT_VENDOR_SHARED_LIBRARIES)/hw
+ LOCAL_SHARED_LIBRARIES := liblog
+ LOCAL_CFLAGS := $(common_flags) -DLOG_TAG=\"qdlights\"
+ LOCAL_MODULE := lights.$(TARGET_BOARD_PLATFORM)

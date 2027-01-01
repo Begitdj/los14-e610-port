@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- LiveDisplay off by default: software ColorMatrix forces HWC_SKIP_LAYER
+         and disables MDP3 HWC_BLIT composition on Adreno 200. Can still be
+         enabled manually in Settings -> Display -> LiveDisplay. -->
+    <integer name="config_defaultLiveDisplayMode">0</integer>
+</resources>

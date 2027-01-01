@@ -1,0 +1,259 @@
+diff --git a/res/values-ru/cm_strings.xml b/res/values-ru/cm_strings.xml
+index 19483cc..03bc117 100644
+--- a/res/values-ru/cm_strings.xml
++++ b/res/values-ru/cm_strings.xml
+@@ -355,4 +355,9 @@
+     <string name="shortcut_carrier_title">Операторы сети</string>
+     <string name="burnin_protection_title">Защита экрана от выгорания</string>
+     <string name="burnin_protection_summary">Периодически перемещать элементы, которые постоянно отображаются на экране, чтобы избежать выгорания экрана в этой области</string>
++    <string name="cpu_performance_category">Частота процессора</string>
++    <string name="cpu_min_freq_title">Минимальная частота CPU</string>
++    <string name="cpu_max_freq_title">Максимальная частота CPU</string>
++    <string name="cpu_set_on_boot_title">Применять при загрузке</string>
++    <string name="cpu_set_on_boot_summary">Восстанавливать выбранные частоты CPU после перезагрузки</string>
+ </resources>
+diff --git a/res/values/cm_strings.xml b/res/values/cm_strings.xml
+index 0dd77d2..b0593aa 100644
+--- a/res/values/cm_strings.xml
++++ b/res/values/cm_strings.xml
+@@ -516,4 +516,11 @@
+     <!-- Burn in protection -->
+     <string name="burnin_protection_title">Display burn-in protection</string>
+     <string name="burnin_protection_summary">Periodically move items that are permanently shown on screen to avoid excessive screen wear in that area</string>
++
++    <!-- CPU frequency settings in Developer options -->
++    <string name="cpu_performance_category">CPU frequency</string>
++    <string name="cpu_min_freq_title">Minimum CPU frequency</string>
++    <string name="cpu_max_freq_title">Maximum CPU frequency</string>
++    <string name="cpu_set_on_boot_title">Apply CPU frequencies on boot</string>
++    <string name="cpu_set_on_boot_summary">Restore selected min/max CPU frequencies after reboot</string>
+ </resources>
+diff --git a/res/xml/development_prefs.xml b/res/xml/development_prefs.xml
+index 1e7ed4a..97b6185 100644
+--- a/res/xml/development_prefs.xml
++++ b/res/xml/development_prefs.xml
+@@ -440,4 +440,22 @@
+             android:summary="@string/kill_app_longpress_back_summary"/>
+      </PreferenceCategory>
+ 
++    <PreferenceCategory android:key="cpu_performance_category"
++            android:title="@string/cpu_performance_category">
++
++        <ListPreference
++            android:key="cpu_min_freq"
++            android:title="@string/cpu_min_freq_title" />
++
++        <ListPreference
++            android:key="cpu_max_freq"
++            android:title="@string/cpu_max_freq_title" />
++
++        <SwitchPreference
++            android:key="cpu_set_on_boot"
++            android:title="@string/cpu_set_on_boot_title"
++            android:summary="@string/cpu_set_on_boot_summary" />
++
++    </PreferenceCategory>
++
+ </PreferenceScreen>
+diff --git a/src/com/android/settings/DevelopmentSettings.java b/src/com/android/settings/DevelopmentSettings.java
+index fc8ec91..ccf5571 100644
+--- a/src/com/android/settings/DevelopmentSettings.java
++++ b/src/com/android/settings/DevelopmentSettings.java
+@@ -308,6 +308,26 @@ public class DevelopmentSettings extends RestrictedSettingsFragment
+     private ListPreference mTrackFrameTime;
+     private ListPreference mShowNonRectClip;
+     private ListPreference mWindowAnimationScale;
++
++    private static final String CPU_PERFORMANCE_CATEGORY_KEY = "cpu_performance_category";
++    private static final String CPU_MIN_FREQ_KEY = "cpu_min_freq";
++    private static final String CPU_MAX_FREQ_KEY = "cpu_max_freq";
++    private static final String CPU_SET_ON_BOOT_KEY = "cpu_set_on_boot";
++    private static final String CPU_AVAIL_FREQS_PATH =
++            "/sys/devices/system/cpu/cpu0/cpufreq/scaling_available_frequencies";
++    private static final String CPU_MIN_FREQ_PATH =
++            "/sys/devices/system/cpu/cpu0/cpufreq/scaling_min_freq";
++    private static final String CPU_MAX_FREQ_PATH =
++            "/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq";
++    private static final String CPU_HISPEED_FREQ_PATH =
++            "/sys/devices/system/cpu/cpufreq/interactive/hispeed_freq";
++    private static final String PROP_CPU_MIN_FREQ = "persist.sys.cpu.min_freq";
++    private static final String PROP_CPU_MAX_FREQ = "persist.sys.cpu.max_freq";
++    private static final String PROP_CPU_SET_ON_BOOT = "persist.sys.cpu.set_on_boot";
++
++    private ListPreference mCpuMinFreq;
++    private ListPreference mCpuMaxFreq;
++    private SwitchPreference mCpuSetOnBoot;
+     private ListPreference mTransitionAnimationScale;
+     private ListPreference mAnimatorDurationScale;
+     private ListPreference mOverlayDisplayDevices;
+@@ -584,6 +604,128 @@ public class DevelopmentSettings extends RestrictedSettingsFragment
+ 
+         mDevelopmentTools = (PreferenceScreen) findPreference(DEVELOPMENT_TOOLS);
+         mAllPrefs.add(mDevelopmentTools);
++
++        initCpuFreqPreferences();
++    }
++
++    private void initCpuFreqPreferences() {
++        PreferenceGroup cpuCategory = (PreferenceGroup) findPreference(CPU_PERFORMANCE_CATEGORY_KEY);
++        if (cpuCategory == null) {
++            return;
++        }
++        String availStr = FileUtils.fileExists(CPU_AVAIL_FREQS_PATH)
++                ? FileUtils.readOneLine(CPU_AVAIL_FREQS_PATH) : null;
++        if (TextUtils.isEmpty(availStr)) {
++            getPreferenceScreen().removePreference(cpuCategory);
++            return;
++        }
++        String[] rawTokens = availStr.trim().split("\\s+");
++        List<Integer> freqs = new ArrayList<>();
++        for (String tok : rawTokens) {
++            try {
++                int khz = Integer.parseInt(tok);
++                if (khz > 0 && !freqs.contains(khz)) {
++                    freqs.add(khz);
++                }
++            } catch (NumberFormatException ignored) {
++            }
++        }
++        if (freqs.isEmpty()) {
++            getPreferenceScreen().removePreference(cpuCategory);
++            return;
++        }
++        Integer[] sorted = freqs.toArray(new Integer[freqs.size()]);
++        Arrays.sort(sorted);
++        CharSequence[] entries = new CharSequence[sorted.length];
++        CharSequence[] values = new CharSequence[sorted.length];
++        for (int i = 0; i < sorted.length; i++) {
++            entries[i] = (sorted[i] / 1000) + " MHz";
++            values[i] = String.valueOf(sorted[i]);
++        }
++
++        mCpuMinFreq = addListPreference(CPU_MIN_FREQ_KEY);
++        mCpuMinFreq.setEntries(entries);
++        mCpuMinFreq.setEntryValues(values);
++
++        mCpuMaxFreq = addListPreference(CPU_MAX_FREQ_KEY);
++        mCpuMaxFreq.setEntries(entries);
++        mCpuMaxFreq.setEntryValues(values);
++
++        mCpuSetOnBoot = (SwitchPreference) findPreference(CPU_SET_ON_BOOT_KEY);
++        if (mCpuSetOnBoot != null) {
++            mAllPrefs.add(mCpuSetOnBoot);
++        }
++    }
++
++    private String formatFreqMhz(String khzStr) {
++        if (TextUtils.isEmpty(khzStr)) {
++            return "";
++        }
++        try {
++            return (Integer.parseInt(khzStr.trim()) / 1000) + " MHz";
++        } catch (NumberFormatException e) {
++            return khzStr.trim();
++        }
++    }
++
++    private void updateCpuFreqOptions() {
++        if (mCpuMinFreq == null || mCpuMaxFreq == null) {
++            return;
++        }
++        String curMin = FileUtils.readOneLine(CPU_MIN_FREQ_PATH);
++        String curMax = FileUtils.readOneLine(CPU_MAX_FREQ_PATH);
++        if (!TextUtils.isEmpty(curMin)) {
++            curMin = curMin.trim();
++            mCpuMinFreq.setValue(curMin);
++            mCpuMinFreq.setSummary(formatFreqMhz(curMin));
++        }
++        if (!TextUtils.isEmpty(curMax)) {
++            curMax = curMax.trim();
++            mCpuMaxFreq.setValue(curMax);
++            mCpuMaxFreq.setSummary(formatFreqMhz(curMax));
++        }
++        if (mCpuSetOnBoot != null) {
++            updateSwitchPreference(mCpuSetOnBoot,
++                    "1".equals(SystemProperties.get(PROP_CPU_SET_ON_BOOT, "0")));
++        }
++    }
++
++    private void writeCpuFreqOption(boolean isMax, String newFreqStr) {
++        if (TextUtils.isEmpty(newFreqStr)) {
++            return;
++        }
++        int newFreq;
++        try {
++            newFreq = Integer.parseInt(newFreqStr.trim());
++        } catch (NumberFormatException e) {
++            return;
++        }
++        String curMinStr = FileUtils.readOneLine(CPU_MIN_FREQ_PATH);
++        String curMaxStr = FileUtils.readOneLine(CPU_MAX_FREQ_PATH);
++        int curMin = newFreq;
++        int curMax = newFreq;
++        try {
++            if (!TextUtils.isEmpty(curMinStr)) curMin = Integer.parseInt(curMinStr.trim());
++            if (!TextUtils.isEmpty(curMaxStr)) curMax = Integer.parseInt(curMaxStr.trim());
++        } catch (NumberFormatException ignored) {
++        }
++
++        int finalMin = isMax ? Math.min(curMin, newFreq) : newFreq;
++        int finalMax = isMax ? newFreq : Math.max(curMax, newFreq);
++
++        // Apply in safe order so kernel never rejects min > max
++        if (finalMin < curMin) {
++            FileUtils.writeLine(CPU_MIN_FREQ_PATH, String.valueOf(finalMin));
++        }
++        FileUtils.writeLine(CPU_MAX_FREQ_PATH, String.valueOf(finalMax));
++        if (FileUtils.fileExists(CPU_HISPEED_FREQ_PATH)) {
++            FileUtils.writeLine(CPU_HISPEED_FREQ_PATH, String.valueOf(finalMax));
++        }
++        FileUtils.writeLine(CPU_MIN_FREQ_PATH, String.valueOf(finalMin));
++
++        SystemProperties.set(PROP_CPU_MIN_FREQ, String.valueOf(finalMin));
++        SystemProperties.set(PROP_CPU_MAX_FREQ, String.valueOf(finalMax));
++        updateCpuFreqOptions();
+     }
+ 
+     private ListPreference addListPreference(String prefKey) {
+@@ -814,6 +956,7 @@ public class DevelopmentSettings extends RestrictedSettingsFragment
+         updateRootAccessOptions();
+         updateAdbOverNetwork();
+         updateUpdateRecoveryOptions();
++        updateCpuFreqOptions();
+     }
+ 
+     private void updateAdbOverNetwork() {
+@@ -2288,6 +2431,20 @@ public class DevelopmentSettings extends RestrictedSettingsFragment
+                 }
+                 mUpdateRecoveryDialog.setOnDismissListener(this);
+             }
++        } else if (preference == mCpuSetOnBoot) {
++            boolean enabled = mCpuSetOnBoot.isChecked();
++            if (enabled) {
++                String curMin = FileUtils.readOneLine(CPU_MIN_FREQ_PATH);
++                String curMax = FileUtils.readOneLine(CPU_MAX_FREQ_PATH);
++                if (!TextUtils.isEmpty(curMin)) {
++                    SystemProperties.set(PROP_CPU_MIN_FREQ, curMin.trim());
++                }
++                if (!TextUtils.isEmpty(curMax)) {
++                    SystemProperties.set(PROP_CPU_MAX_FREQ, curMax.trim());
++                }
++            }
++            SystemProperties.set(PROP_CPU_SET_ON_BOOT, enabled ? "1" : "0");
++            updateCpuFreqOptions();
+         } else {
+             return super.onPreferenceTreeClick(preference);
+         }
+@@ -2370,6 +2527,12 @@ public class DevelopmentSettings extends RestrictedSettingsFragment
+         } else if (preference == mSimulateColorSpace) {
+             writeSimulateColorSpace(newValue);
+             return true;
++        } else if (preference == mCpuMinFreq) {
++            writeCpuFreqOption(false, newValue.toString());
++            return true;
++        } else if (preference == mCpuMaxFreq) {
++            writeCpuFreqOption(true, newValue.toString());
++            return true;
+         } else if (preference == mRootAccess) {
+             if ("0".equals(SystemProperties.get(ROOT_ACCESS_PROPERTY, "0"))
+                     && !"0".equals(newValue)) {
